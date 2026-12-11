@@ -14,7 +14,7 @@ This revision aligns the codebase and README with arXiv v3. Algorithms 2 and 3 i
 
 - **Default code switched from lossy to lossless.** Earlier code omitted the prefix cap in the full-draft test (accepting with $`\min\{r(\boldsymbol{X}_{1:\gamma}), 1\}`$ instead of $`\min\{r^*(\boldsymbol{X}_{1:\gamma}), 1\}`$) and carried the previous draft's accepted-prefix ratio into subsequent drafts/paths in multi-draft and EAGLE-3H. Both are fixed so the default is lossless; the uncapped single-draft rule is kept as opt-in `fast` mode (`--fast` / `fast=True`).
 - **Theorem 7 strengthened (`>=` to `=`).** For a single draft of any length $`\gamma`$, $`\mathbb{E}[\tau]_{\text{branch}} = \mathbb{E}[\tau]_{\text{block}} \geq \mathbb{E}[\tau]_{\text{token}}`$ (the remark restricting equality to $`\gamma = 1`$ is removed; see [below](#single-draft-hsd-and-block-verification-coincide) and Appendix D.2 / I).
-- **Single-draft and multi-draft tables relabelled.** Single-draft HSD rows in the paper (Tables 1, 3, 4(a) single-draft, Appendix E) and Tables 1–2 below reflect the earlier uncapped variant (`fast` mode); lossless single-draft HSD matches the Blockwise row (+3.1% BE / +3.0% DS on average in the paper's Table 1). Multi-draft rows (paper Table 2 and Table 4(a) multi-draft) reflect the earlier lossy code and have not been re-run at 72B/70B scale; exact checks of lossless Algorithm 3 are in [Multiple drafts](#multiple-drafts).
+- **Single-draft and multi-draft tables relabelled.** Single-draft HSD rows in the paper (Tables 1, 3, 4(a) single-draft, Appendix E) and Tables 1–2 below reflect the earlier uncapped variant (`fast` mode); lossless single-draft HSD matches the Blockwise row (+3.1% BE / +3.1% DS on average in the paper's Table 1). Multi-draft rows (paper Table 2 and Table 4(a) multi-draft) reflect the earlier lossy code and have not been re-run at 72B/70B scale; exact checks of lossless Algorithm 3 are in [Multiple drafts](#multiple-drafts).
 - **EAGLE-3H replaced by sampled-tree HSD.** EAGLE-3 drafts deterministically by top-k, so no lossless verifier can beat token-wise verification in expectation. All earlier EAGLE-3H results and logs (from the lossy carry-over code) have been removed and replaced by lossless tree HSD on sampled EAGLE-3 draft trees ([EAGLE-3](#eagle-3), [`tree-hsd/`](tree-hsd/README.md)).
 
 ## Table of Contents
@@ -52,26 +52,26 @@ The HSD rows in the paper's Table 1, Table 3(a)/(b), Table 4(a), Appendix E, and
 
 <table>
   <thead>
-    <tr><th>Target Model</th><th>Tokenwise</th><th>HSD (ours)</th></tr>
+    <tr><th>Target Model</th><th>Tokenwise</th><th>HSD (fast)</th></tr>
   </thead>
   <tbody>
-    <tr><td>Qwen2.5-72B</td><td>0.8213</td><td><strong>0.8517</strong></td></tr>
-    <tr><td>Qwen2.5-32B</td><td>0.8213</td><td><strong>0.8479</strong></td></tr>
-    <tr><td>Qwen2.5-14B</td><td>0.8327</td><td><strong>0.8327</strong></td></tr>
+    <tr><td>Qwen2.5-72B</td><td>0.8213</td><td>0.8517</td></tr>
+    <tr><td>Qwen2.5-32B</td><td>0.8213</td><td>0.8479</td></tr>
+    <tr><td>Qwen2.5-14B</td><td>0.8327</td><td>0.8327</td></tr>
   </tbody>
 </table>
 
 The HSD column was measured with the earlier code, i.e. in fast mode, which does not preserve the target distribution exactly, so the differences between the columns should not be read as an accuracy gain.
 
-#### Table 2: Block efficiency and decoding speed (fast mode)
+#### Table 2: Block efficiency and decoding speed (GSM8K)
 
 | Method | BE 14B | BE 32B | BE 72B | DS 14B | DS 32B | DS 72B |
 |---|---|---|---|---|---|---|
 | Tokenwise | 5.99 | 6.14 | 6.44 | 82.28 | 53.87 | 31.49 |
-| Blockwise | 6.13 (+2.3%) | 6.26 (+2.0%) | 6.53 (+1.4%) | 86.06 (+4.6%) | 54.91 (+1.9%) | 31.79 (+1.0%) |
-| **HSD (Ours)** | **6.30 (+5.2%)** | **6.47 (+5.4%)** | **6.65 (+3.3%)** | **91.05 (+10.7%)** | **57.12 (+6.0%)** | **32.52 (+3.3%)** |
+| **Blockwise (= HSD)** | **6.13 (+2.3%)** | **6.26 (+2.0%)** | **6.53 (+1.4%)** | **86.06 (+4.6%)** | **54.91 (+1.9%)** | **31.79 (+1.0%)** |
+| HSD (fast) | 6.30 (+5.2%) | 6.47 (+5.4%) | 6.65 (+3.3%) | 91.05 (+10.7%) | 57.12 (+6.0%) | 32.52 (+3.3%) |
 
-The HSD row was measured with the earlier code, i.e. in fast mode, where it improved BE by 3.3%–5.4% and DS by up to 10.7% over Tokenwise. In lossless mode, single-draft HSD is the same rule as block verification, so its expected BE is that of the Blockwise row: **1.4%–2.3% above Tokenwise** (on average 3.1% block efficiency and 3.0% decoding speed across the paper's Table 1). The margins over Blockwise in the fast-mode rows come from the uncapped test and from run-to-run variation.
+The `HSD (fast)` row was measured with the earlier code, where it improved BE by 3.3%–5.4% and DS by up to 10.7% over Tokenwise. In lossless mode, single-draft HSD is the same rule as block verification, so its expected BE is that of the Blockwise row: **1.4%–2.3% above Tokenwise** (on average 3.1% block efficiency and 3.1% decoding speed across the paper's Table 1). The margins over Blockwise in the fast-mode rows come from the uncapped test and from run-to-run variation.
 
 ## Multiple drafts
 
