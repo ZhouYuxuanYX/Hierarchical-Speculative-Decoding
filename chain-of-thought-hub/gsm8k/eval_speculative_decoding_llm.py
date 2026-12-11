@@ -1,9 +1,6 @@
 import re
 import os
-# !!!!!!!!!!!!must set the environment variable before importing transformers, otherwise it won't work!!!!!!!!
-######### use the local cache on haicore
-os.environ['HF_HOME'] = '/home/c02yuzh/CISPA-projects/rectified_softmax_ml-2023/hf_home'
-# os.environ["TRANSFORMERS_OFFLINE"] = "1"
+# Respect user's HF_HOME if set; do not hardcode machine-specific cache paths.
 from tqdm import tqdm
 from torch import LongTensor, FloatTensor, eq, device
 from datasets import load_dataset
@@ -182,8 +179,11 @@ same_tokenizer =  model2.config.get_text_config().vocab_size == model1.config.ge
 if hasattr(model1, "lm_head"):
     old_lm_head = model1.lm_head
     dtype = old_lm_head.weight.dtype  # preserve dtype, likely torch.float16 or torch.int8 (for GPTQ)
-    model1.lm_head = nn.Linear(old_lm_head.in_features, vocab_size, bias=False).to(old_lm_head.weight.device, dtype=dtype)
-    model1.lm_head.weight.data[:old_lm_head.out_features] = old_lm_head.weight.data[:vocab_size]
+    new_lm_head = nn.Linear(old_lm_head.in_features, vocab_size, bias=False).to(old_lm_head.weight.device, dtype=dtype)
+    with torch.no_grad():
+        new_lm_head.weight[:min(old_lm_head.out_features, vocab_size)] = \
+            old_lm_head.weight[:min(old_lm_head.out_features, vocab_size)]
+    model1.lm_head = new_lm_head
 
 if hasattr(model2, "lm_head"):
     old_lm_head = model2.lm_head
@@ -505,14 +505,14 @@ if args.debug:
 else:
 
     def test_answer(pred_str, ans_str):
-        """
+        r"""
         Regular Expression Pattern (pattern = '\d*\.?\d+')
-            \d* → Matches zero or more digits before a decimal point.
-            \.? → Matches an optional decimal point.
-            \d+ → Matches one or more digits after the decimal.
+            \d* -> Matches zero or more digits before a decimal point.
+            \.? -> Matches an optional decimal point.
+            \d+ -> Matches one or more digits after the decimal.
             This pattern extracts numbers, including decimals, from a given string.
         """
-        pattern = '\d*\.?\d+'
+        pattern = r'\d*\.?\d+'
         pred = re.findall(pattern, pred_str)
         if (len(pred) >= 1):
 
@@ -613,7 +613,8 @@ else:
 
     progress=0
 
-    print("start training")
+    print("start evaluation")
+    os.makedirs("outputs", exist_ok=True)
 
     with open(f'outputs/test_Qwen2.5-{model_size}_{args.prompt}_{sd}.txt', 'w') as fd:
         for q, a in tqdm(zip(gsm8k_test['question'][:num_samples], gsm8k_test['answer'][:num_samples]),
@@ -696,10 +697,10 @@ else:
                                                       # assistant_tokenizer=tokenizer1 if args.speculative else None,
                                                       tokenizer=tokenizer1
                                                       )
-                total_counts["sample_length"].append(len(outputs[0] - len(input_ids[0])))
+                total_counts["sample_length"].append(len(outputs[0]) - len(input_ids[0]))
 
             end = time.time()
-            total_counts["time"].append(start-end)
+            total_counts["time"].append(end - start)
 
             ans_ = tokenizer1.decode(outputs[0], skip_special_tokens=True)
             # print("check q, ans_ and a")

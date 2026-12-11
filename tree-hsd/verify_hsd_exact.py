@@ -3,8 +3,8 @@
 Verifiers, all for one chain draft X_1..X_g sampled from q:
   tokenwise  Leviathan et al.
   block      Sun et al. Algorithm 2, same math as sglang's BLOCK_VERIFICATION kernel branch
-  hsd_paper  HSD Defs 4-6, Eqs 16-20, computed literally from m(X) and r*(X)
-  hsd_code   paper Listing 2 / repo _speculative_sampling(backward=True), multidraft=1
+  hsd_paper  HSD Defs 4-6, Eqs 16-20, computed literally from m(X) and r*(X) (matches fixed default code)
+  hsd_code   earlier pre-fix uncapped full-draft rule / fast mode (fast=True), multidraft=1
 
 Losslessness: run the verifier step after step from the root context and compare
 the law of the first L output tokens with the target joint (exact enumeration).
@@ -123,7 +123,7 @@ def hsd_code_steps(P, Q, x):
     p_plus, p_minus = np.clip(diffs, 0, None), np.clip(-diffs, 0, None)
     p_primes = p_plus / np.maximum(p_plus.sum(-1, keepdims=True), p_minus.sum(-1, keepdims=True))
     h_mid = p_primes.sum(-1)  # 1 - step_back_probs
-    full = min(1.0, float(np.prod(pi / qi)))  # is_accepted[:, -1]: uncapped joint ratio
+    full = min(1.0, float(np.prod(pi / qi)))  # pre-fix / fast=True uncapped joint ratio
     out, none_above = [(g, full, P[g])], 1.0 - full
     for k in range(g - 1, -1, -1):
         pk = none_above * h_mid[k]

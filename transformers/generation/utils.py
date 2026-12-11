@@ -5282,10 +5282,11 @@ def _speculative_sampling(
             - calculate p_prime'' for determining step_back prob and resample prob
     """
     if backward:
-        q = candidate_logits.softmax(dim=-1) if "mps" not in str(
+        q = candidate_logits.softmax(dim=-1).double() if "mps" not in str(
             candidate_logits.device) else candidate_logits.softmax(dim=-1)
 
-        p = new_logits.softmax(dim=-1) if "mps" not in str(new_logits.device) else new_logits.softmax(dim=-1)
+        p = new_logits.softmax(dim=-1).double() if "mps" not in str(
+            new_logits.device) else new_logits.softmax(dim=-1)
         n_matches = 0
         current_step_match = 0
         ind = 0
@@ -5315,7 +5316,7 @@ def _speculative_sampling(
                     first_zero_idx = zero_mask.float().cumsum(dim=1).clamp(max=1)
 
                     # Invert the mask so that all elements after the first zero become 0
-                    keep_mask = (first_zero_idx == 0).float().cumsum(dim=1).clamp(max=1)
+                    keep_mask = (first_zero_idx == 0).float()
 
                     return x * keep_mask
 
@@ -5340,76 +5341,24 @@ def _speculative_sampling(
                 # draft's prefix ratio into this draft biases the output distribution
                 q_previous[:, 0] = 1
 
-                # joint q of this draft's tokens after the accepted prefix
-                joint_q_previous = torch.exp(torch.log(q_previous).cumsum(1).unsqueeze(-1))
-                q_next = joint_q_previous * q[ind:ind + 1, n_matches:candidate_length]
-
-                # p_i has to be re-selected after normalizing p_primes
-                # p_primes has to be re-normalized after applying zero masks, before applied with p_previous
-
                 p_previous = torch.roll(p_i, 1, 1)
                 p_previous[:, 0] = 1
 
-                # p_primes doesn't sum to one, because they are just sub-branches of the full joint distribution tree
-                # i have to normalize them to sum=1 when treating as marginal probabilities, just as when i do the resampling during forward sampling
-                joint_p_previous = torch.exp(torch.log(p_previous).cumsum(1)).unsqueeze(-1)
-                # p_next = torch.minimum(log_p_previous, log_q_previous) * p[:, :candidate_length]
-                # p_next = torch.minimum(log_p_previous, log_q_previous) * p[:, :candidate_length]
+                # Compute capped prefix ratio rho_k = R_k / max_{0<=s<=k} R_s in log-space to avoid underflow.
+                # q(X_{1:k}) cancels out of p_primes and step_back_probs, so multiplying p_new by rho_prev is exact.
+                log_prefix_ratio = (torch.log(p_previous) - torch.log(q_previous)).cumsum(1)
+                log_prev_max = torch.cummax(torch.clamp(log_prefix_ratio, min=0.0), dim=1).values
+                rho_prev = torch.exp(log_prefix_ratio - log_prev_max).unsqueeze(-1)
 
-
-                # ratio = joint_p_previous / joint_q_previous
-
-                # previous_max = 1
-                # new_p_previous = torch.ones_like(joint_p_previous).to(joint_p_previous.device)
-                # for k in range(candidate_length-n_matches):
-                #     if ratio[:, k] > previous_max:
-                #         previous_max = ratio[:, k]
-
-                #     new_p_previous[:, k] = joint_p_previous[:, k] / previous_max
-
-                # p_next = new_p_previous * p_new
-
-                ## eliminate for loop
-                # Compute ratio
-                ratio = joint_p_previous / joint_q_previous  # [B, K]
-
-                # Ensure the cap is at least 1
-                ratio = torch.maximum(ratio, torch.ones_like(ratio))
-
-                # Running maximum over prefix dimension
-                previous_max, _ = torch.cummax(ratio, dim=1)  # [B, K]
-
-                # Cap joint probabilities
-                new_p_previous = joint_p_previous / previous_max  # [B, K]
-
-                # Next-step probability
-                p_next = new_p_previous * p_new
-
-                # p_next = torch.minimum(p_previous.cumprod(-1), q_previous.cumprod(-1)).unsqueeze(-1) * p_new
+                q_next = q[ind:ind + 1, n_matches:candidate_length]
+                p_next = rho_prev * p_new
             else:
-                # do not cap the previous ratio
-                # if approxi:
-                #     # p_i corresponds to marginal probability
-                #     p_i = p[:1, torch.arange(n_matches, candidate_length), new_candidate_input_ids].squeeze(1)
-                #
-                #     p_previous = torch.roll(p_i, 1, 1)
-                #     # # print(p_previous.shape)
-                #     # exit()
-                #     p_previous[:, 0] = 1
-                #     p_next = torch.exp(torch.log(p_previous).cumsum(1)).unsqueeze(-1) * p[:1, :candidate_length]
-                #
                 # # for multidraft
                 q_i = q[ind:ind + 1, torch.arange(n_matches, candidate_length), new_candidate_input_ids].squeeze(1)
 
-                # # print("check distribution")
-                # print(p[:, torch.arange(hist_length, candidate_length)].topk(10, dim=-1)[0])
-                # print(q[:, torch.arange(hist_length, candidate_length)].topk(10, dim=-1)[0])
-
                 q_previous = torch.roll(q_i, 1, 1)
                 q_previous[:, 0] = 1
-                joint_q_previous = torch.exp(torch.log(q_previous).cumsum(1).unsqueeze(-1))
-                q_next = joint_q_previous * q[ind:ind + 1, n_matches:candidate_length]
-                # else:
+
                 # p_i corresponds to marginal probability
                 p_i = p[ind:ind + 1, torch.arange(n_matches, candidate_length), new_candidate_input_ids].squeeze(1)
 
@@ -5418,38 +5367,13 @@ def _speculative_sampling(
                 # then there's no need to do forward sampling
                 p_previous[:, 0] = 1
 
-                # i want to control the joint prob ratio of the preceding draft tokens to be <=1,
-                joint_p_previous = torch.exp(torch.log(p_previous).cumsum(1)).unsqueeze(-1)
+                # Compute capped prefix ratio rho_k = R_k / max_{0<=s<=k} R_s in log-space to avoid underflow.
+                log_prefix_ratio = (torch.log(p_previous) - torch.log(q_previous)).cumsum(1)
+                log_prev_max = torch.cummax(torch.clamp(log_prefix_ratio, min=0.0), dim=1).values
+                rho_prev = torch.exp(log_prefix_ratio - log_prev_max).unsqueeze(-1)
 
-                # p_next = torch.minimum(log_p_previous, log_q_previous) * p[:, :candidate_length]
-
-                # ratio = joint_p_previous / joint_q_previous
-
-                # previous_max = 1
-                # new_p_previous = torch.ones_like(joint_p_previous).to(joint_p_previous.device)
-                # for k in range(candidate_length):
-                #     if ratio[:, k] > previous_max:
-                #         previous_max = ratio[:, k]
-
-                #     new_p_previous[:, k] = joint_p_previous[:, k] / previous_max
-
-                ## eliminate for loop
-                # Compute ratio
-                ratio = joint_p_previous / joint_q_previous  # [B, K]
-
-                # Ensure the cap is at least 1
-                ratio = torch.maximum(ratio, torch.ones_like(ratio))
-
-                # Running maximum over prefix dimension
-                previous_max, _ = torch.cummax(ratio, dim=1)  # [B, K]
-
-                # Cap joint probabilities
-                new_p_previous = joint_p_previous / previous_max  # [B, K]
-
-                # Next-step probability
-                p_next = new_p_previous * p[ind:ind + 1, :candidate_length]
-
-                # p_next = torch.minimum(log_p_previous, log_q_previous) * p[ind:ind + 1, :candidate_length]
+                q_next = q[ind:ind + 1, n_matches:candidate_length]
+                p_next = rho_prev * p[ind:ind + 1, :candidate_length]
 
             # diffs = p_next - q_next
             diffs = p_next - q_next
@@ -5469,16 +5393,12 @@ def _speculative_sampling(
             # their default parameters
 
             denominator = torch.maximum(p_plus.sum(dim=-1, keepdim=True), p_minus.sum(dim=-1, keepdim=True))
-            # divide by zero will cause nan value, i can simply replace nan with 0
-            # however, for clever sampling
-            # if there differences are 0, it can also mean that  the joint distribution is exactly the same and could simply accept the current token
-            p_primes = p_plus / denominator
+            # guard denominator == 0 (occurs when rho_k == 1 and p == q, where h_k = 1 -> step_back_prob = 0)
+            p_primes = torch.where(denominator > 0, p_plus / denominator, torch.zeros_like(p_plus))
 
-            # compute the residual probabilities for stepping back
-            # for clever backward, we could accept the token at an intermediate step if p = q,
-            # sine we assume p_previous always <=1 for clever backward, in this case p_primes.sum()=0, but we should not step back
-
-            step_back_probs = 1 - p_primes.sum(dim=-1)
+            step_back_probs = torch.where(
+                denominator.squeeze(-1) > 0, 1.0 - p_primes.sum(dim=-1), torch.zeros_like(denominator.squeeze(-1))
+            )
 
             # randomly sample if stepping back, i.e., neither accepted, nor resampled
             uniform_rand = torch.rand_like(step_back_probs)
@@ -5524,17 +5444,14 @@ def _speculative_sampling(
 
             # probability_ratio = (p_i / q_i).cumprod(1).unsqueeze(-1)
 
-            probability_ratio = torch.exp(torch.log(p_i).cumsum(1) - torch.log(q_i).cumsum(1)).unsqueeze(-1)
-
-            # When probability_ratio > 1 (i.e. q_i(x) < p_i(x), or "assistant probability of the candidate token is smaller
-            # than the model probability for the same token"), keep the token. Otherwise reject with p = 1 - probability_ratio
-            # (= keep with p = probability_ratio). Keep all the tokens until the first rejection
-
             # Eq. 19: accept the full draft with min(r*, 1), where r* is the joint ratio divided by its running
             # maximum over the shorter prefixes. Fast mode keeps the uncapped min(r, 1): it accepts the full
             # draft more often, but the output no longer follows the target distribution exactly.
+            log_joint_ratio = (torch.log(p_i) - torch.log(q_i)).cumsum(1)
             if not fast:
-                probability_ratio = probability_ratio / previous_max
+                probability_ratio = torch.exp(log_joint_ratio - log_prev_max).unsqueeze(-1)
+            else:
+                probability_ratio = torch.exp(log_joint_ratio).unsqueeze(-1)
 
             r_i = torch.rand_like(probability_ratio)
             is_accepted = r_i <= probability_ratio
@@ -5566,7 +5483,8 @@ def _speculative_sampling(
             p_n_plus_1 = p[ind:ind+1, candidate_length, :]
             if n_matches < gamma:
                 p_prime = p_primes[:, current_step_match]
-                p_prime = p_prime/p_prime.sum(-1, keepdim=True)
+                p_prime_sum = p_prime.sum(-1, keepdim=True)
+                p_prime = torch.where(p_prime_sum > 0, p_prime / p_prime_sum, p[ind:ind + 1, n_matches])
             else:
                 p_prime = p_n_plus_1
 

@@ -1,22 +1,25 @@
 # Hierarchical Speculative Decoding (HSD)
 
+**ICLR 2026 (Oral)** · [Paper (arXiv:2601.05724)](https://arxiv.org/abs/2601.05724) · [ICLR Oral Page](https://iclr.cc/virtual/2026/oral/10010024) · [License (Apache-2.0)](LICENSE)
+
 **Hierarchical Speculative Decoding (HSD)** is a lossless verification algorithm for speculative decoding. It verifies a draft through the joint probability of its tokens and reconstructs the target model's distribution with a hierarchy of resampling distributions over branches, so the output follows the target model exactly.
 
-For a single draft, HSD's lossless rule is the same rule as block verification ([Sun et al., 2024](https://arxiv.org/abs/2403.10444)): both accept every prefix of the draft with the same probability and resample from the same residual, so they accept the same number of tokens in expectation. The paper states this comparison as an inequality; it is an equality (see [Single draft: HSD and block verification coincide](#single-draft-hsd-and-block-verification-coincide)).
+For a single draft, HSD's lossless rule coincides with block verification ([Sun et al., 2024](https://arxiv.org/abs/2403.10444)): both accept every prefix of the draft with the same probability and resample from the same residual, so they accept the same number of tokens in expectation. Theorem 7 (revised in arXiv v3 from `>=` to `=`) states this equality directly (see [Single draft: HSD and block verification coincide](#single-draft-hsd-and-block-verification-coincide)).
 
-HSD reaches this rule from a different direction. It starts from the probability mass that each branch is missing or has in excess, and balances the two across branches. This gives an explicit residual distribution at every position of the draft, and the same residuals carry over to settings that block verification does not cover: several drafts verified in turn (Algorithm 3) and draft trees. On sampled draft trees for EAGLE-3, tree HSD accepts 0.5–3.3% more draft tokens per step than recursive rejection sampling on the same trees, and the best sampled-tree setup decodes 9.0% faster than EAGLE-3 with its default tree (see [EAGLE-3](#eagle-3)).
+HSD reaches this rule from a different direction. It starts from the probability mass that each branch is missing or has in excess, and balances the two across branches. This gives an explicit residual distribution at every position of the draft, and the same residuals carry over to settings that block verification does not cover: several drafts verified in turn (Algorithm 3) and sampled draft trees. On sampled draft trees for EAGLE-3, tree HSD accepts 0.5–3.3% more draft tokens per step than recursive rejection sampling without replacement (RRSw) on the same trees, and the best sampled-tree setup decodes 9.0% faster than EAGLE-3 with its default tree (see [EAGLE-3](#eagle-3)).
 
 ## What changed in this revision
 
-This revision corresponds to arXiv v3 of the paper and brings the code and the README in line with the theory. The algorithms in the paper (Algorithms 2 and 3) were already lossless; the deviations were in the released implementation. Concretely:
+This revision aligns the codebase and README with arXiv v3. Algorithms 2 and 3 in the paper are unchanged and lossless; the deviations were in the earlier implementation:
 
-- **Theorem 7 is strengthened.** The paper stated $`\mathbb{E}[\tau]_{\text{branch}} \geq \mathbb{E}[\tau]_{\text{block}} \geq \mathbb{E}[\tau]_{\text{token}}`$. The first inequality is an equality for every draft length $`\gamma`$; the previous remark that equality holds only for $`\gamma = 1`$ was removed. See the proof below and Appendix D.2/Appendix I of the paper.
-- **Single-draft numbers are relabelled.** Tables 1 and 2 in this README were measured with the earlier implementation, whose full-draft test was not lossless. They are the **fast mode** numbers. Lossless single-draft HSD matches block verification, so its expected block efficiency is the Blockwise row.
-- **Multi-draft numbers are not re-run.** Table 2's multi-draft results were measured with the earlier implementation (uncapped full-draft test plus the prefix carry-over). We have not re-run them with the corrected code; exact checks on small distributions are in [Multiple drafts](#multiple-drafts).
-- **The EAGLE-3H numbers are gone.** EAGLE-3 drafts by top-k, so no lossless verifier can beat token-wise verification in expectation; the EAGLE-3H results in earlier README versions were measured before these fixes and were misleading. They are replaced by HSD on sampled EAGLE-3 draft trees ([EAGLE-3](#eagle-3)).
+- **Default code switched from lossy to lossless.** Earlier code omitted the prefix cap in the full-draft test (accepting with $`\min\{r(\boldsymbol{X}_{1:\gamma}), 1\}`$ instead of $`\min\{r^*(\boldsymbol{X}_{1:\gamma}), 1\}`$) and carried the previous draft's accepted-prefix ratio into subsequent drafts/paths in multi-draft and EAGLE-3H. Both are fixed so the default is lossless; the uncapped single-draft rule is kept as opt-in `fast` mode (`--fast` / `fast=True`).
+- **Theorem 7 strengthened (`>=` to `=`).** For a single draft of any length $`\gamma`$, $`\mathbb{E}[\tau]_{\text{branch}} = \mathbb{E}[\tau]_{\text{block}} \geq \mathbb{E}[\tau]_{\text{token}}`$ (the remark restricting equality to $`\gamma = 1`$ is removed; see [below](#single-draft-hsd-and-block-verification-coincide) and Appendix D.2 / I).
+- **Single-draft and multi-draft tables relabelled.** Single-draft HSD rows in the paper (Tables 1, 3, 4(a) single-draft, Appendix E) and Tables 1–2 below reflect the earlier uncapped variant (`fast` mode); lossless single-draft HSD matches the Blockwise row (+3.1% BE / +3.0% DS on average in the paper's Table 1). Multi-draft rows (paper Table 2 and Table 4(a) multi-draft) reflect the earlier lossy code and have not been re-run at 72B/70B scale; exact checks of lossless Algorithm 3 are in [Multiple drafts](#multiple-drafts).
+- **EAGLE-3H replaced by sampled-tree HSD.** EAGLE-3 drafts deterministically by top-k, so no lossless verifier can beat token-wise verification in expectation. All earlier EAGLE-3H results and logs (from the lossy carry-over code) have been removed and replaced by lossless tree HSD on sampled EAGLE-3 draft trees ([EAGLE-3](#eagle-3), [`tree-hsd/`](tree-hsd/README.md)).
 
 ## Table of Contents
 
+- [What changed in this revision](#what-changed-in-this-revision)
 - [Single draft: HSD and block verification coincide](#single-draft-hsd-and-block-verification-coincide)
 - [Lossless and Fast Modes](#lossless-and-fast-modes)
 - [Single-draft results in the paper](#single-draft-results-in-the-paper)
@@ -29,7 +32,7 @@ This revision corresponds to arXiv v3 of the paper and brings the code and the R
 
 ## Single draft: HSD and block verification coincide
 
-Write $`r_i`$ for the ratio $`p/q`$ of the $`i`$-th draft token and $`R_t = r_1 \cdots r_t`$, with $`R_0 = 1`$. Block verification keeps $`p_t = \min\{p_{t-1} r_t, 1\}`$, and by Lemma 11 of the paper, $`p_t = \min\{1, r_t, r_{t-1} r_t, \dots, r_1 \cdots r_t\} = R_t / \max_{0 \le s \le t} R_s`$. HSD's capped ratio $`r^*(\boldsymbol{X}_{1:t})`$ (Definition 5) divides $`R_t`$ by the running maximum over the shorter prefixes: it is $`\min\{r(\boldsymbol{X}_{1:m}), 1\} \cdot r(\boldsymbol{X}_{m+1:t})`$, where $`m`$ is the shorter prefix at which $`R`$ is largest. So $`\min\{r^*(\boldsymbol{X}_{1:t}), 1\} = p_t`$. Substituting this into Eq. 19 of the paper gives $`h_t = h_t^{\text{block}}`$ at every position, and the residual in Eq. 20 is the distribution block verification resamples from. In the comparison in Appendix D.2, the step $`\min\{r(x_{t+1}), r(\boldsymbol{X}_{t:t+1}), \dots, r(\boldsymbol{X}_{1:t+1})\} \le r(\boldsymbol{X}_{m+1:t+1})`$ holds with equality for the same reason, so no strict gain can follow from it.
+Write $`r_i`$ for the ratio $`p/q`$ of the $`i`$-th draft token and $`R_t = r_1 \cdots r_t`$, with $`R_0 = 1`$. Block verification keeps $`p_t = \min\{p_{t-1} r_t, 1\}`$, and by Lemma 11 of the paper, $`p_t = \min\{1, r_t, r_{t-1} r_t, \dots, r_1 \cdots r_t\} = R_t / \max_{0 \le s \le t} R_s`$. HSD's capped ratio $`r^*(\boldsymbol{X}_{1:t})`$ (Definition 5) divides $`R_t`$ by the running maximum over the shorter prefixes: it is $`\min\{r(\boldsymbol{X}_{1:m}), 1\} \cdot r(\boldsymbol{X}_{m+1:t})`$, where $`m`$ is the shorter prefix at which $`R`$ is largest. So $`\min\{r^*(\boldsymbol{X}_{1:t}), 1\} = p_t`$. Substituting this into Eq. 19 of the paper gives $`h_t = h_t^{\text{block}}`$ at every position, and the residual in Eq. 20 is the distribution block verification resamples from. Appendix D.2 and Appendix I of the paper (arXiv v3) establish this equality directly for every position.
 
 `tree-hsd/verify_hsd_exact.py` checks this by enumerating every draft on small random target and draft distributions (7 configurations, 20 seeds each, draft lengths 2–4). The acceptance probabilities of Eq. 19 and of block verification differ by at most 1.5e-12 and the residuals by at most 6e-15; both reproduce the target distribution to within 4e-16 in total variation distance and give identical expected tokens per step.
 
@@ -39,11 +42,11 @@ HSD runs in lossless mode by default. It accepts the full draft with probability
 
 Fast mode accepts the full draft with the uncapped $`\min\{r(\boldsymbol{X}_{1:\gamma}),1\}`$ instead. It accepts the full draft at least as often, so it yields slightly more tokens per step, but its output deviates slightly from the target model's distribution. In exact checks on small synthetic distributions, fast mode produced 0.5–3% more tokens per step and shifted the output distribution by 0.06–0.15 in total variation distance. Enable it with `--fast` in `eval_speculative_decoding_llm.py`, or with `fast=True` in `generate`.
 
-Earlier versions of this repository always used the fast rule, because the cap was missing from the full-draft test. Lossless is now the default; fast-mode runs save their results with `_fast` in the file name.
+Earlier versions of this repository ran this lossy variant by default. Lossless is now the default; fast-mode runs save their results with `_fast` in the file name. Standalone single-draft reference code is in [`algorithm.py`](algorithm.py).
 
 ## Single-draft results in the paper
 
-The HSD rows in the paper's Table 1 and Table 3 (a)/(b), and the figure of average acceptance probabilities, were measured with the earlier code, i.e. in fast mode. On GSM8K with Qwen2.5-0.5B as the draft model:
+The HSD rows in the paper's Table 1, Table 3(a)/(b), Table 4(a), Appendix E, and the average-acceptance figure were measured in fast mode. On GSM8K with Qwen2.5-0.5B as the draft model:
 
 #### Table 1: Accuracy comparison (fast mode)
 
@@ -72,7 +75,7 @@ The HSD row was measured with the earlier code, i.e. in fast mode, where it impr
 
 ## Multiple drafts
 
-Algorithm 3 extends HSD to several independently sampled drafts: each later draft restarts the joint ratio at the accepted prefix, and the drafts are verified in turn. Earlier versions carried the previous draft's prefix ratio over, which biased the output slightly; the released code now follows Algorithm 3. The multi-draft results in the paper (Table 2) were measured with the earlier implementation, and we have not re-run them with the corrected code.
+Algorithm 3 extends HSD to several independently sampled drafts, resetting the joint ratio at the accepted prefix before each draft. Earlier code carried the previous draft's prefix ratio over; the released code now follows Algorithm 3. The multi-draft results in the paper (Table 2 and Table 4(a)) were measured with the earlier lossy code and have not been re-run in lossless mode.
 
 `tree-hsd/verify_alg3_exact.py` checks the corrected rule exactly on small synthetic distributions (2 or 3 independent drafts of length 2 or 3): the corrected Algorithm 3 reproduces the target distribution to within 5e-16 in total variation distance and accepts 0.3–3.3% more tokens per step than recursive rejection sampling with replacement. The earlier implementation accepted 1.1–3.2% more tokens per step than the corrected one and deviated from the target distribution by 0.09–0.26 in total variation distance, almost entirely because of the uncapped full-draft test; the carried-over ratio alone accounts for at most 0.02.
 
@@ -98,7 +101,7 @@ HSD only adds accepted tokens when the drafts are sampled from the draft distrib
 - **RRSw**: token-level recursive rejection sampling without replacement, the multi-draft form of token-wise verification.
 - **Tree HSD**: block-verify the path from a child down its first-drawn children with HSD's rule; if the walk stops at a node, continue with that node's next child under the residual of the stop position.
 
-Both are exact: `tree-hsd/verify_sampled_tree_wor.py` reproduces the target distribution by enumeration on the four tree shapes used below (sampled, with a spine, and with the spine extended by 1 or 2 levels); the maximum total-variation distance to the target is 4.7e-15.
+Both are exact: `tree-hsd/verify_sampled_tree_wor.py` checks small-vocabulary trees of these four shapes (sampled, with a spine, and with the spine extended by 1 or 2 levels; Table 3 extends it by 2 or 4 levels) by exact enumeration, matching the target distribution within 4.7e-15 in total variation distance.
 
 ### Setup
 
@@ -218,6 +221,7 @@ python compute_speculative_stats.py
       eprint={2601.05724},
       archivePrefix={arXiv},
       primaryClass={cs.AI},
+      note={ICLR 2026 (Oral)},
       url={https://arxiv.org/abs/2601.05724}, 
 }
 ```
@@ -225,6 +229,6 @@ python compute_speculative_stats.py
 ## References
 
 1. [Chain-of-Thought Hub](https://github.com/FranxYao/chain-of-thought-hub)  
-2. [EAGLE-3 Repository](https://github.com/SforAiD/LLM-Eagle)
+2. [EAGLE Repository](https://github.com/SafeAILab/EAGLE)
 3. [Block Verification Accelerates Speculative Decoding (Sun et al., 2024)](https://arxiv.org/abs/2403.10444)
 4. [SGLang](https://github.com/sgl-project/sglang)

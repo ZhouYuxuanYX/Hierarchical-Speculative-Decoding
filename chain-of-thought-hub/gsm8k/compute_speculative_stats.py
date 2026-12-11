@@ -1,16 +1,13 @@
-import orjson
-import numpy as np
-import matplotlib.pyplot as plt
 import mmap
-import time
+import os
 import re
+import time
 
-# too large to fit into the local machine ram
-# orjson is a super-fast alternative to the standard json module.
-# It’s written in Rust and much faster for both reading and writing.
-# this is faster than multiprocessing, 820s vs 1729.9 (multiprocessing) seconds!!!
-# memoryview is also slower than mm[:]
+import matplotlib.pyplot as plt
+import numpy as np
+import orjson
 
+# orjson is much faster than stdlib json for large total_counts dumps.
 models = "Qwen_72B_0.5B_"
 gamma = 10
 
@@ -27,111 +24,95 @@ def safe_orjson_load(mm_bytes: bytes):
         return orjson.loads(text.encode("utf-8"))
 
 
-start = time.time()
-# tokenwise
-with open(f"{models}naive_gamma_{gamma}_total_counts.json", "rb") as f:
-    mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
-    counts_naive = safe_orjson_load(mm[:])   # ✅ fixed
-    mm.close()
-
-# hsd
-with open(f"{models}backward_clever_gamma_{gamma}_total_counts.json", "rb") as f:
-    mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
-    counts_backward_clever = safe_orjson_load(mm[:])   # ✅ fixed
-    mm.close()
-# blockwise
-with open(f"{models}blockwise_gamma_{gamma}_total_counts.json", "rb") as f:
-    mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
-    counts_blockwise = safe_orjson_load(mm[:])   # ✅ fixed
-    mm.close()
-
-end = time.time()
-print(end - start)
-
-
-counts = [
-    counts_naive,
-    counts_backward_clever,
-    counts_blockwise,
+candidates = [
+    ("Tokenwise", f"{models}naive_gamma_{gamma}_total_counts.json"),
+    ("HSD (lossless)", f"{models}backward_clever_gamma_{gamma}_total_counts.json"),
+    ("HSD (fast)", f"{models}backward_clever_fast_gamma_{gamma}_total_counts.json"),
+    ("Blockwise", f"{models}blockwise_gamma_{gamma}_total_counts.json"),
 ]
 
+start = time.time()
+labels = []
+counts = []
+for label, path in candidates:
+    if not os.path.exists(path):
+        continue
+    with open(path, "rb") as f:
+        mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+        counts.append(safe_orjson_load(mm[:]))
+        mm.close()
+    labels.append(label)
+
+if not counts:
+    raise FileNotFoundError(
+        "No total_counts JSON files found. Expected one or more of: "
+        + ", ".join(p for _, p in candidates)
+    )
+
+print(f"Loaded {len(counts)} result files in {time.time() - start:.2f}s")
 
 draft_eval = []
+target_eval = []
 total_step = []
 sample_length = []
-times = []
-lens = []
-lens_gamma = []
+decoding_speed = []
 
-
-for count in counts:
-    draft = 0
-    target = 0
-    step = 0
-    sample = 0
-    time_ = 0
+for label, count in zip(labels, counts):
+    draft = 0.0
+    target = 0.0
+    step = 0.0
+    sample = 0.0
+    time_ = 0.0
     len_ = 0
-    len_gamma = 0
-    token_ = 0
-    calls = []
 
     for n in range(len(count["draft_eval"])):
-        # exclude the draft lengths<10 cases for a fair comparison
+        # exclude steps with draft length < gamma for a fair comparison
         draft_list = np.array(count["draft_eval"][n])
         target_list = np.array(count["target_eval"][n])
         step_list = np.array(count["total_step"][n])
         sample_list = np.array(count["sample_length"][n])
-        print("check length")
-        print(len(sample_list))
-        print(len(step_list))
-        print(count["time"][n])
 
-        draft += draft_list[draft_list == gamma].sum()
-        target += target_list[draft_list == gamma].sum()
-        step += step_list[draft_list == gamma].sum()
-        sample += sample_list[draft_list == gamma].sum()
-        len_ += len(sample_list[draft_list == gamma])
-        len_gamma += len(sample_list)
+        mask = draft_list == gamma
+        if not mask.any():
+            continue
 
-        calls.append(np.array(sample_list[draft_list == gamma]).mean())
+        draft += draft_list[mask].sum()
+        target += target_list[mask].sum()
+        step += step_list[mask].sum()
+        full_tokens = sample_list[mask].sum()
+        sample += full_tokens
+        len_ += int(mask.sum())
 
-        token_ += sample_list.sum()
-        time_ += float(count["time"][n])*sample_list[draft_list == gamma].sum()/sample_list.sum()
+        # abs() handles older dumps recorded as (start - end) as well as positive (end - start)
+        elapsed = abs(float(count["time"][n]))
+        total_tokens = sample_list.sum()
+        if total_tokens > 0:
+            time_ += elapsed * full_tokens / total_tokens
 
-    draft_eval.append((draft / len_))
-    total_step.append((step / len_))
-    sample_length.append((sample / len_))
-    times.append(time_)
-    lens.append(token_)
+    be = sample / len_ if len_ > 0 else 0.0
+    ds = sample / time_ if time_ > 0 else 0.0
+    draft_eval.append(draft / len_ if len_ > 0 else 0.0)
+    target_eval.append(target / len_ if len_ > 0 else 0.0)
+    total_step.append(step / len_ if len_ > 0 else 0.0)
+    sample_length.append(be)
+    decoding_speed.append(ds)
+    print(f"{label:<16} | Block Efficiency: {be:.3f} tok/step | Decoding Speed: {ds:.2f} tok/s")
 
-# print("efficiency")
-# print(np.array(lens) / np.array(times))
+x = np.arange(len(counts))
+width = 0.35
 
-draft_eval = np.array(draft_eval)
-target_eval = np.array(target_eval)
-total_step = np.array(total_step)
-sample_length = np.array(sample_length)
-times = np.array(times)
-
-
-x = np.arange(len(counts))  # [0, 1, 2, 3]
-width = 0.3  # Width of the bars
-
-# Create plot
 fig, ax = plt.subplots()
-# bar1 = ax.bar(x - width, [a.sum() for a in times], width, label='List 1')
-bar2 = ax.bar(x, [lens[i]/times[i]*gamma for i in range(len(counts))], width, label="Decoding Speed")
-bar3 = ax.bar(x + width, [a.sum() for a in sample_length], width, label="Block Efficiency")
+bar2 = ax.bar(x - width / 2, decoding_speed, width, label="Decoding Speed (tok/s)")
+bar3 = ax.bar(x + width / 2, sample_length, width, label="Block Efficiency (tok/step)")
 
-# Add labels, title, and legend
-ax.set_ylabel("Scores")
-ax.set_title("Comparison of Two Lists")
+ax.set_ylabel("Score")
+ax.set_title(f"{models}gamma_{gamma} Speculative Decoding Comparison")
 ax.set_xticks(x)
-# ax.set_xticklabels(labels)
-# ax.legend()
+ax.set_xticklabels(labels)
+ax.legend()
 
-ax.bar_label(bar2, padding=3)
-ax.bar_label(bar3, padding=3)
+ax.bar_label(bar2, fmt="%.2f", padding=3)
+ax.bar_label(bar3, fmt="%.2f", padding=3)
 
 plt.tight_layout()
-plt.savefig(f"{models}compare_efficiency_gamma_10.png")
+plt.savefig(f"{models}compare_efficiency_gamma_{gamma}.png")

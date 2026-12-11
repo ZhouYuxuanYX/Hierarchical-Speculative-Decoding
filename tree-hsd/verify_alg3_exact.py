@@ -7,7 +7,7 @@ K drafts of length g are sampled i.i.d. from q (RRS with replacement, as Appendi
   alg3       Algorithm 3: verify one draft at a time with Eq 19 (capped, same as block
              verification), ratios restarting at the accepted prefix; after a rejection P*_res
              becomes the target at the next position for the later drafts (lines 28-29)
-  alg3_uncapped  alg3 with the repo's full-draft test min(r(X_{tau+1:g}), 1)
+  alg3_uncapped  alg3 with the earlier pre-fix / fast=True full-draft test min(r(X_{tau+1:g}), 1)
 Losslessness is checked as in verify_hsd_exact.py: chain verify steps from the root and
 compare the law of the first L tokens with the target joint.
 """
@@ -107,8 +107,8 @@ def block_h_from(P, Q, x, rho0):
 
 
 def alg3_repo(env, drafts, uncapped_full=True):
-    """Repo multi-draft path (parallel=True, utils.py:5317-5378): a later draft starts the
-    ratio from the accepted prefix's joint ratio (lines 5333, 5343), not from 1."""
+    """Earlier pre-fix multi-draft path (parallel=True, before commits 8df1d29 & 2e5a4ff): a later
+    draft started its ratio from the accepted prefix's joint ratio instead of resetting to 1."""
     K, out = len(drafts), {}
 
     def go(prefix, target, k0, prob, R):

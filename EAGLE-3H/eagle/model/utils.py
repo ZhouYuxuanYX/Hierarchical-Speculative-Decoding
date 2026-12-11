@@ -460,7 +460,7 @@ def evaluate_posterior(
                     first_zero_idx = zero_mask.float().cumsum(dim=1).clamp(max=1)
 
                     # Invert the mask so that all elements after the first zero become 0
-                    keep_mask = (first_zero_idx == 0).float().cumsum(dim=1).clamp(max=1)
+                    keep_mask = (first_zero_idx == 0).float()
 
                     return x * keep_mask
 

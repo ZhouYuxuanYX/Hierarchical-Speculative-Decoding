@@ -19,26 +19,20 @@ def _speculative_sampling(
 
     q_previous = torch.roll(q_i, 1, 1)
     q_previous[:, 0] = 1
-    joint_q_previous = torch.exp(torch.log(q_previous).cumsum(1).unsqueeze(-1))
-    q_next = joint_q_previous *q[:, :candidate_length]
-
 
     # p_i corresponds to marginal probability
     p_i = p[:, torch.arange(candidate_length), new_candidate_input_ids].squeeze(1)
     p_previous = torch.roll(p_i, 1, 1)
     p_previous[:, 0] = 1
 
-    joint_p_previous = torch.exp(torch.log(p_previous).cumsum(1)).unsqueeze(-1)
+    # Compute capped prefix ratio rho_k = R_k / max_{0<=s<=k} R_s in log-space to avoid underflow.
+    # Because q(X_{1:k}) cancels out of p_primes and h_k, working directly with rho_k is exact.
+    log_prefix_ratio = (torch.log(p_previous) - torch.log(q_previous)).cumsum(1)
+    log_prev_max = torch.cummax(torch.clamp(log_prefix_ratio, min=0.0), dim=1).values
+    rho_prev = torch.exp(log_prefix_ratio - log_prev_max).unsqueeze(-1)
 
-    # compute capped target probability to avoid extra resampling steps
-    ratio = joint_p_previous / joint_q_previous
-    previous_max = 1
-    new_p_previous = torch.ones_like(joint_p_previous).to(joint_p_previous.device)
-    for k in range(candidate_length):
-        if ratio[:, k] > previous_max:
-            previous_max = ratio[:, k]
-        new_p_previous[:, k] = joint_p_previous[:, k] / previous_max
-    p_next = new_p_previous * p[:, :candidate_length]
+    p_next = rho_prev * p[:, :candidate_length]
+    q_next = q[:, :candidate_length]
 
     # compute divergence for accept and resample probability
     diffs = p_next - q_next
@@ -46,11 +40,14 @@ def _speculative_sampling(
 
     denominator = torch.maximum(p_plus.sum(dim=-1, keepdim=True), p_minus.sum(dim=-1, keepdim=True))
 
-    # compute the unnormalized resampling probability, whose sum equals the accept probability
-    p_primes = p_plus / denominator
+    # compute the unnormalized resampling probability, whose sum equals the accept probability;
+    # guard denominator == 0 (occurs when rho_k == 1 and p == q, in which case h_k = 1 -> step_back_prob = 0)
+    p_primes = torch.where(denominator > 0, p_plus / denominator, torch.zeros_like(p_plus))
 
     # compute the reject probability at t<gamma
-    step_back_probs = 1 - p_primes.sum(dim=-1)
+    step_back_probs = torch.where(
+        denominator.squeeze(-1) > 0, 1.0 - p_primes.sum(dim=-1), torch.zeros_like(denominator.squeeze(-1))
+    )
 
     # randomly sample if accept or not
     uniform_rand = torch.rand_like(step_back_probs)
@@ -66,14 +63,14 @@ def _speculative_sampling(
     # create the mask for selecting the elements after different stop positions at each row
     select = torch.zeros_like(step_back).to(step_back.device)
 
-    # apply cumprod on the ratio instead of the raw probabilities to avoid underflow
-    probability_ratio = (p_i / q_i).cumprod(1).unsqueeze(-1)
-
     # Eq. 19: accept the full draft with min(r*, 1), where r* is the joint ratio divided by its running
     # maximum over the shorter prefixes. Fast mode keeps the uncapped min(r, 1): it accepts the full
     # draft more often, but the output no longer follows the target distribution exactly.
+    log_joint_ratio = (torch.log(p_i) - torch.log(q_i)).cumsum(1)
     if not fast:
-        probability_ratio = probability_ratio / previous_max
+        probability_ratio = torch.exp(log_joint_ratio - log_prev_max).unsqueeze(-1)
+    else:
+        probability_ratio = torch.exp(log_joint_ratio).unsqueeze(-1)
 
     # compute the accept probability for t=gamma
     r_i = torch.rand_like(probability_ratio)
@@ -87,13 +84,12 @@ def _speculative_sampling(
     # assume batch_size=1 for the current implementation
     n_matches = is_accepted.sum().item()
 
-    
     # for clever, p_prime (regard previous ratio as 1) could be 0, it means p=q, and we don't need to resample
     if is_done_candidate and n_matches == candidate_length:
-            # Output length is assumed to be `n_matches + 1`. Since we won't generate another token with the target model
-            # due to acceptance on EOS we fix `n_matches`
-            n_matches -= 1
-            valid_tokens = candidate_input_ids[:, -candidate_length:]
+        # Output length is assumed to be `n_matches + 1`. Since we won't generate another token with the target model
+        # due to acceptance on EOS we fix `n_matches`
+        n_matches -= 1
+        valid_tokens = candidate_input_ids[:, -candidate_length:]
     else:
         # Next token selection: if there is a rejection, adjust the distribution from the main model before sampling.
         p_n_plus_1 = p[:, candidate_length, :]
@@ -101,7 +97,8 @@ def _speculative_sampling(
             # then we don't have a bonus token, and start the resample from the step where we don't step back, i.e., n_matches+1
             # don't use in_place operation! because slicing is not creating a new tensor
             p_prime = p_primes[:, n_matches]
-            p_prime = p_prime.div(p_prime.sum())
+            p_prime_sum = p_prime.sum(dim=-1, keepdim=True)
+            p_prime = torch.where(p_prime_sum > 0, p_prime / p_prime_sum, p[:, n_matches])
         else:
             p_prime = p_n_plus_1
         t = torch.multinomial(p_prime, num_samples=1)

@@ -1,11 +1,5 @@
-#!bin/bash
-cd chain-of-thought-hub-main/gsm8k
-echo "speculative backward clever"
-eval "$(/root/anaconda3/bin/conda shell.bash hook)"
-source ~/.bashrc
-source activate base
-conda activate speculative
-conda info
-pip install optimum
-
-python3 eval_speculative_decoding_llm.py --backward --speculative --clever
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+echo "speculative HSD (lossless default; pass --fast for uncapped fast mode)"
+python3 eval_speculative_decoding_llm.py --backward --speculative --clever "$@"

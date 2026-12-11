@@ -23,7 +23,8 @@ samples the tree instead, and three lossless verifiers are compared on it. See t
   structure with the real EAGLE-3 head. C: the without-replacement draws. F: `hsd_fused` against `hsd`.
 - `verify_hsd_exact.py`: exact enumeration of single-draft HSD (Eqs. 16-20) against block verification
   (Sun et al., 2024) and token-wise verification, including losslessness.
-- `verify_sampled_tree_wor.py`, `verify_alg3_exact.py`: exact losslessness of the tree verifiers on sampled trees.
+- `verify_sampled_tree_wor.py`: exact losslessness of the tree verifiers (`rrsw` and tree HSD) on sampled trees.
+- `verify_alg3_exact.py`: exact losslessness and accepted-token comparison of multi-draft Algorithm 3 (with replacement) against token-level RRS and the earlier pre-fix implementation.
 
 ## Usage
 
